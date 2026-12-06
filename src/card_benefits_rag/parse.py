@@ -1,6 +1,6 @@
 """Parse benefit-guide PDFs into one clean text record per benefit.
 
-Input:  data/raw/<card>__<benefit>__<YYYY-MM>.pdf  and  data/manifest.csv
+Input:  data/raw/<card>__<benefit>__<YYYY-MM>.pdf  (card must be listed in data/cards.csv)
 Output: data/processed/sections.jsonl  (one JSON record per benefit)
 
 Two kinds of files:
@@ -11,7 +11,6 @@ Two kinds of files:
 Run:  uv run python -m card_benefits_rag.parse
 """
 
-import csv
 import json
 import re
 from collections import Counter
@@ -20,9 +19,10 @@ from pathlib import Path
 
 import pymupdf
 
+from card_benefits_rag.cards import card_info
+
 RAW_DIR = Path("data/raw")
 OUT_PATH = Path("data/processed/sections.jsonl")
-MANIFEST_PATH = Path("data/manifest.csv")
 
 # A benefit title in the multi-benefit guides is bold and about 12pt.
 TITLE_MIN_SIZE = 11.5
@@ -59,12 +59,6 @@ class Section:
     page_start: int
     page_end: int
     text: str
-
-
-def load_networks(path: Path) -> dict[str, str]:
-    """Map card slug -> network name, from the manifest."""
-    with path.open(newline="", encoding="utf-8") as f:
-        return {row["card"]: row["network"] for row in csv.DictReader(f)}
 
 
 def parse_filename(path: Path) -> tuple[str, str, str]:
@@ -217,9 +211,9 @@ def split_multi_benefit(lines: list[Line]) -> list[tuple[str, list[Line]]]:
     return sections
 
 
-def parse_pdf(path: Path, networks: dict[str, str]) -> list[Section]:
+def parse_pdf(path: Path) -> list[Section]:
     card, benefit, version = parse_filename(path)
-    network = networks.get(card, "")
+    network = card_info(card)["network"]  # stops with a clear message if the card is unknown
     lines = extract_lines(pymupdf.open(path))
 
     if benefit == "guide-to-benefits":
@@ -268,12 +262,11 @@ def repair_broken_glyphs(sections: list[Section]) -> int:
 
 
 def main() -> None:
-    networks = load_networks(MANIFEST_PATH)
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     sections = []
     for path in sorted(RAW_DIR.glob("*.pdf")):
-        found = parse_pdf(path, networks)
+        found = parse_pdf(path)
         print(f"{path.name}: {len(found)} sections")
         sections.extend(found)
 

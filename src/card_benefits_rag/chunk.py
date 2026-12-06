@@ -15,8 +15,8 @@ Purchase Protection"), so a piece like "What's Covered? ... $500 per item" still
 which card and benefit it belongs to. Without it, chunks from different benefits that
 share boilerplate wording look almost identical to the embedding model.
 
-Run:  uv run python -m card_benefits_rag.chunk                     (section, the default)
-      uv run python -m card_benefits_rag.chunk --strategy fixed
+Run:  uv run python -m card_benefits_rag.chunk                     (fixed, the default)
+      uv run python -m card_benefits_rag.chunk --strategy section
       uv run python -m card_benefits_rag.chunk --headers
 """
 
@@ -24,6 +24,7 @@ import argparse
 import json
 from pathlib import Path
 
+from card_benefits_rag.cards import card_name
 from card_benefits_rag.parse import SUBHEADING_MARK
 
 SECTIONS_PATH = Path("data/processed/sections.jsonl")
@@ -91,35 +92,29 @@ def chunk_fixed(text: str) -> list[str]:
 
 STRATEGIES = {"section": chunk_by_section, "fixed": chunk_fixed}
 
-CARD_NAMES = {
-    "sapphire-preferred": "Chase Sapphire Preferred",
-    "freedom-unlimited": "Chase Freedom Unlimited",
-    "freedom-flex": "Chase Freedom Flex",
-    "venture-x": "Capital One Venture X",
-    "amex-gold": "American Express Gold Card",
-}
-
-
 def header(section: dict) -> str:
-    card = CARD_NAMES.get(section["card"], section["card"].replace("-", " ").title())
-    return f"{card} | {section['benefit']}"
+    return f"{card_name(section['card'])} | {section['benefit']}"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chunk the parsed sections.")
-    parser.add_argument("--strategy", choices=STRATEGIES, default="section")
+    parser.add_argument("--strategy", choices=STRATEGIES, default="fixed")
     parser.add_argument("--headers", action="store_true",
                         help='start each chunk with "Card | Benefit"')
     args = parser.parse_args()
-    make_chunks = STRATEGIES[args.strategy]
-    label = args.strategy + ("+headers" if args.headers else "")
+    run(args.strategy, args.headers)
+
+
+def run(strategy: str = "fixed", headers: bool = True) -> None:
+    make_chunks = STRATEGIES[strategy]
+    label = strategy + ("+headers" if headers else "")
 
     sections = [json.loads(line) for line in SECTIONS_PATH.open(encoding="utf-8")]
 
     chunks = []
     for section in sections:
         for i, piece in enumerate(make_chunks(section["text"])):
-            if args.headers:
+            if headers:
                 piece = f"{header(section)}\n{piece}"
             chunks.append({
                 "chunk_id": f"{section['id']}::{i}",
@@ -144,7 +139,7 @@ def main() -> None:
     print(f"Strategy '{label}': {len(sections)} sections -> {len(chunks)} chunks")
     print(f"words per chunk: min {min(sizes)}, max {max(sizes)}, "
           f"avg {sum(sizes) / len(sizes):.0f}")
-    print(f"Wrote {CHUNKS_PATH}  (now rebuild the index: python -m card_benefits_rag.index)")
+    print(f"Wrote {CHUNKS_PATH}  (next: python -m card_benefits_rag.index, or use build to do it all)")
 
 
 if __name__ == "__main__":

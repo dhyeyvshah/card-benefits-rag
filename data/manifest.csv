@@ -1,14 +1,14 @@
-card,network,benefit,status
-sapphire-preferred,Visa Signature,all,covered
-freedom-unlimited,Visa Signature,all,covered
-freedom-flex,World Elite Mastercard,all,covered
-venture-x,Visa Infinite,all,covered
-amex-gold,Amex,trip-delay,covered
-amex-gold,Amex,baggage,covered
-amex-gold,Amex,car-rental,covered
-amex-gold,Amex,purchase-protection,covered
-amex-gold,Amex,extended-warranty,covered
-amex-gold,Amex,global-assist,covered
-amex-gold,Amex,return-protection,not_eligible
-amex-gold,Amex,cell-phone-protection,not_eligible
-amex-gold,Amex,trip-cancellation-interruption,not_eligible
+card,benefit,status
+sapphire-preferred,all,covered
+freedom-unlimited,all,covered
+freedom-flex,all,covered
+venture-x,all,covered
+amex-gold,trip-delay,covered
+amex-gold,baggage,covered
+amex-gold,car-rental,covered
+amex-gold,purchase-protection,covered
+amex-gold,extended-warranty,covered
+amex-gold,global-assist,covered
+amex-gold,return-protection,not_eligible
+amex-gold,cell-phone-protection,not_eligible
+amex-gold,trip-cancellation-interruption,not_eligible
