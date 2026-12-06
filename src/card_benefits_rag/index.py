@@ -32,6 +32,7 @@ def main() -> None:
     shutil.copy(CHUNKS_PATH, INDEX_DIR / "chunks.jsonl")  # row i <-> chunk i
     (INDEX_DIR / "info.json").write_text(json.dumps({
         "model": MODEL_NAME,
+        "chunking": chunks[0].get("chunking", "fixed"),
         "num_chunks": len(chunks),
         "dimensions": int(vectors.shape[1]),
         "built_at": datetime.now().isoformat(timespec="seconds"),

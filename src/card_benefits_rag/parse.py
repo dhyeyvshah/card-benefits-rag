@@ -115,6 +115,42 @@ def is_title(line: Line) -> bool:
     return line.bold and TITLE_MIN_SIZE <= line.size <= TITLE_MAX_SIZE
 
 
+# Subheadings, used later for section-aware chunking. One rule per layout:
+# - Chase: bold, ~8.5pt (their body text is 7pt), e.g. "What's Covered?"
+# - Amex and Capital One: subheadings are the same size as body text, so use shape:
+#   a short, fully bold line that starts with a capital, has no comma or sentence-ending
+#   punctuation, and isn't continued on the next line (which would start lowercase).
+#   E.g. "A. To get coverage:", "Key Terms", "Filing a claim".
+SUBHEADING_MIN_SIZE, SUBHEADING_MAX_SIZE = 8.0, 9.5
+SUBHEADING_MAX_WORDS = 9
+SUBHEADING_MARK = "## "
+
+
+def is_subheading(line: Line, next_line: Line | None) -> bool:
+    if not line.bold or is_title(line):
+        return False
+    if SUBHEADING_MIN_SIZE <= line.size <= SUBHEADING_MAX_SIZE:
+        return True  # Chase
+    text = line.text
+    continues = next_line is not None and next_line.text[:1].islower()
+    return (len(text.split()) <= SUBHEADING_MAX_WORDS
+            and text[:1].isupper()
+            and not re.search(r"[,.;]$|,", text)
+            and not re.search(r"\d{3}-\d{4}", text)   # phone numbers
+            and not continues)
+
+
+def mark_subheadings(lines: list[Line]) -> list[Line]:
+    """Prefix subheading lines with '## ' so the chunker can split on them."""
+    out = []
+    for i, line in enumerate(lines):
+        nxt = lines[i + 1] if i + 1 < len(lines) else None
+        if is_subheading(line, nxt):
+            line = Line(line.page, line.size, line.bold, SUBHEADING_MARK + line.text)
+        out.append(line)
+    return out
+
+
 def join_lines(lines: list[Line]) -> str:
     """Join wrapped PDF lines back into paragraphs.
 
@@ -187,12 +223,13 @@ def parse_pdf(path: Path, networks: dict[str, str]) -> list[Section]:
     lines = extract_lines(pymupdf.open(path))
 
     if benefit == "guide-to-benefits":
-        return [make_section(card, network, title, path, version, body)
+        # Mark subheadings within each benefit (after splitting, so titles aren't marked)
+        return [make_section(card, network, title, path, version, mark_subheadings(body))
                 for title, body in split_multi_benefit(lines)]
 
     # Single-benefit file: name it from the file, e.g. 'trip-delay' -> 'Trip Delay'
     name = benefit.replace("-", " ").title()
-    return [make_section(card, network, name, path, version, lines)]
+    return [make_section(card, network, name, path, version, mark_subheadings(lines))]
 
 
 def repair_broken_glyphs(sections: list[Section]) -> int:
