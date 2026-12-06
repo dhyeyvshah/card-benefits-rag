@@ -1,14 +1,20 @@
-"""Web app: pick your cards, ask a question, see the verdict, the checks and the sources.
+"""Web page: pick your cards, ask a question, see the verdict, the checks and the sources.
 
-Run from the repo root:  uv run streamlit run src/card_benefits_rag/app.py
+The page only handles display; all the work happens in the API (api.py), which it
+calls over HTTP. Start the API first, then the page, from the repo root:
+  uv run uvicorn card_benefits_rag.api:app --port 8000
+  uv run streamlit run src/card_benefits_rag/app.py
+
+API_URL (default http://localhost:8000) says where the API is.
 """
 
+import os
+
+import httpx
 import streamlit as st
 
-from card_benefits_rag.answer import MODEL, answer_question
-from card_benefits_rag.cards import load_cards
-from card_benefits_rag.embed import load_model
-from card_benefits_rag.search import load_index
+API_URL = os.getenv("API_URL", "http://localhost:8000")
+TIMEOUT_SECONDS = 330   # a little longer than the API's own LLM timeout
 
 VERDICTS = {
     "covered": ("Covered", "green"),
@@ -29,27 +35,49 @@ def md(text: str) -> str:
     return text.replace("$", "\\$")
 
 
-@st.cache_resource(show_spinner="Loading the search index...")
-def warm_up() -> dict[str, dict]:
-    """Load the embedding model and index once, so the first question isn't slow."""
-    load_model()
-    _, chunks = load_index()
-    return {c["chunk_id"]: c for c in chunks}
+@st.cache_data(ttl=3600)
+def get_cards() -> dict[str, str]:
+    """Card slug -> display name, from the API."""
+    response = httpx.get(f"{API_URL}/cards", timeout=30)
+    response.raise_for_status()
+    return {c["card"]: c["name"] for c in response.json()}
 
 
-def show_sources(cited: list[str], chunks_by_id: dict[str, dict], cards: dict) -> None:
+def ask(question: str, cards: list[str]) -> dict:
+    response = httpx.post(f"{API_URL}/ask", json={"question": question, "cards": cards},
+                          timeout=TIMEOUT_SECONDS)
+    if response.status_code != 200:
+        raise RuntimeError(response.json().get("detail", response.text))
+    return response.json()
+
+
+def show_answer(r: dict) -> None:
+    label, color = VERDICTS[r["verdict"]]
+    st.markdown(f"### :{color}[{label}]")
+    st.markdown(md(r["answer"]))
+
+    if r["checks"]:
+        st.subheader("Requirements checked")
+        for c in r["checks"]:
+            st.markdown(md(f"{MET_ICONS[c['met']]} **{c['requirement']}**  \n"
+                           f"&nbsp;&nbsp;&nbsp;&nbsp;You said: {c['user_situation']}"))
+
+    if r["conditions"]:
+        st.subheader("Conditions")
+        for c in r["conditions"]:
+            st.markdown(md(f"- {c}"))
+
     st.subheader("Sources")
-    if not cited:
+    if not r["sources"]:
         st.caption("The model didn't cite any passages.")
-    for chunk_id in dict.fromkeys(cited):  # keep order, drop repeats
-        c = chunks_by_id[chunk_id]
-        pages = (f"page {c['page_start']}" if c["page_start"] == c["page_end"]
-                 else f"pages {c['page_start']}-{c['page_end']}")
-        name = cards.get(c["card"], {}).get("name", c["card"])
-        with st.expander(f"{name} · {c['benefit']} · {pages} · part {c['chunk_index'] + 1}"):
-            text = c["text"].split("\n", 1)[-1]  # drop the "Card | Benefit" header line
-            st.markdown(md(text))
-            st.caption(f"{c['source_file']} (version {c['version']})")
+    for s in r["sources"]:
+        pages = (f"page {s['page_start']}" if s["page_start"] == s["page_end"]
+                 else f"pages {s['page_start']}-{s['page_end']}")
+        with st.expander(f"{s['card_name']} · {s['benefit']} · {pages}"):
+            st.markdown(md(s["text"]))
+            st.caption(f"{s['source_file']} (version {s['version']})")
+
+    st.caption(f"{r['model']} · {r['seconds']} s")
 
 
 def main() -> None:
@@ -60,12 +88,14 @@ def main() -> None:
                "benefit guides, with sources. Not legal or financial advice: check "
                "your guide before you file a claim.")
 
-    cards = load_cards()
-    chunks_by_id = warm_up()
+    try:
+        cards = get_cards()
+    except httpx.HTTPError:
+        st.error(f"Can't reach the API at {API_URL}. Is it running?")
+        return
 
     chosen = st.multiselect("Your cards", options=list(cards),
-                            format_func=lambda slug: cards[slug]["name"],
-                            default=list(cards))
+                            format_func=lambda slug: cards[slug], default=list(cards))
     example = st.selectbox("Try an example", ["(write your own)"] + EXAMPLES)
     question = st.text_area("Your question",
                             value="" if example == "(write your own)" else example,
@@ -75,32 +105,14 @@ def main() -> None:
         return
 
     with st.spinner("Reading your benefit guides..."):
-        result = answer_question(question.strip(), cards=chosen)
-
-    if result["error"]:
-        st.error("Sorry, something went wrong getting an answer. Please try again.")
-        with st.expander("Details"):
-            st.code(result["error"])
-        return
-
-    a = result["answer"]
-    label, color = VERDICTS[a["verdict"]]
-    st.markdown(f"### :{color}[{label}]")
-    st.markdown(md(a["answer"]))
-
-    if a.get("checks"):  # prompt v3 only
-        st.subheader("Requirements checked")
-        for c in a["checks"]:
-            st.markdown(md(f"{MET_ICONS[c['met']]} **{c['requirement']}**  \n"
-                           f"&nbsp;&nbsp;&nbsp;&nbsp;You said: {c['user_situation']}"))
-
-    if a["conditions"]:
-        st.subheader("Conditions")
-        for c in a["conditions"]:
-            st.markdown(md(f"- {c}"))
-
-    show_sources(result["cited_chunks"], chunks_by_id, cards)
-    st.caption(f"{MODEL} · {result['seconds']} s")
+        try:
+            result = ask(question.strip(), chosen)
+        except (httpx.HTTPError, RuntimeError) as e:
+            st.error("Sorry, something went wrong getting an answer. Please try again.")
+            with st.expander("Details"):
+                st.code(str(e))
+            return
+    show_answer(result)
 
 
 main()
