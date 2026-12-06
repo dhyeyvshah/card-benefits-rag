@@ -14,6 +14,7 @@ Run:  uv run python -m card_benefits_rag.parse
 import csv
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -77,8 +78,6 @@ def clean_text(text: str) -> str:
     text = text.replace(" ", " ")
     # Bullets and numbers followed by a broken glyph: "•   ?" / "1.   ?"
     text = re.sub(r"^(•|\d+\.)\s*\?\s*", r"\1 ", text)
-    # The 'fi' ligature sometimes extracts as '?', e.g. '?ve' -> 'five'
-    text = re.sub(r"\?(?=[a-z])", "fi", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -132,7 +131,8 @@ def join_lines(lines: list[Line]) -> str:
         if not out:
             out = text
         elif out.endswith("•"):
-            out += " " + text  # text that belongs to a bullet started above
+            # Text that belongs to a bullet started above; drop a broken bullet glyph
+            out += " " + re.sub(r"^\?\s*", "", text)
         elif out.endswith("-") and text[:1].islower():
             out = out + text  # re-join a hyphenated word split across lines
         elif starts_block:
@@ -195,6 +195,41 @@ def parse_pdf(path: Path, networks: dict[str, str]) -> list[Section]:
     return [make_section(card, network, name, path, version, lines)]
 
 
+def repair_broken_glyphs(sections: list[Section]) -> int:
+    """Fix two font problems, deciding each case from the documents' own words.
+
+    1. A '?' before a lowercase word is either a broken 'fi' ('?ve' -> 'five')
+       or a broken list marker ('A) ?at' -> 'A) at'). Pick whichever reading
+       gives the more common word.
+    2. A dropped 'fi' ligature: 'beneft' -> 'benefit'. A word is repaired only
+       if adding an 'i' after one of its 'f's gives a word that appears more
+       often elsewhere in the documents.
+    Returns the number of words changed.
+    """
+    vocab = Counter(w.lower() for s in sections for w in re.findall(r"[A-Za-z]+", s.text))
+
+    def fix_question_mark(match: re.Match) -> str:
+        rest = match.group(1)
+        return "fi" + rest if vocab["fi" + rest.lower()] > vocab[rest.lower()] else rest
+
+    def fix_dropped_fi(match: re.Match) -> str:
+        word = match.group(0)
+        for i, ch in enumerate(word):
+            if ch in "fF":
+                candidate = word[: i + 1] + "i" + word[i + 1 :]
+                if vocab[candidate.lower()] > vocab[word.lower()]:
+                    return candidate
+        return word
+
+    fixes = 0
+    for s in sections:
+        new_text = re.sub(r"\?([a-z]+)", fix_question_mark, s.text)
+        new_text = re.sub(r"[A-Za-z]*[fF][A-Za-z]*", fix_dropped_fi, new_text)
+        fixes += sum(a != b for a, b in zip(s.text.split(), new_text.split()))
+        s.text = new_text
+    return fixes
+
+
 def main() -> None:
     networks = load_networks(MANIFEST_PATH)
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -204,6 +239,8 @@ def main() -> None:
         found = parse_pdf(path, networks)
         print(f"{path.name}: {len(found)} sections")
         sections.extend(found)
+
+    print(f"Repaired {repair_broken_glyphs(sections)} words with broken characters")
 
     with OUT_PATH.open("w", encoding="utf-8") as f:
         for s in sections:
