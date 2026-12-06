@@ -15,6 +15,8 @@ wheels/
 # Data (issuer PDFs and processed files stay local)
 data/raw/
 data/processed/
+data/index/
+eval/results/
 
 # Experiment tracking (MLflow)
 mlruns/
